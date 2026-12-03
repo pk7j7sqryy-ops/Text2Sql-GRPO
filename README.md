@@ -7,6 +7,13 @@
 - SwanLab：[查看本次实验公开的训练记录](https://swanlab.cn/@js9527/grpo-qwen35-4b-text2sql/v0/runs/z0j4pth0hy2bxktzrdpjr/chart?utm_source=website_qr&utm_medium=qr_scan)
 - PyTRIO：[官网](https://pytrio.com) / [官方文档](https://docs.pytrio.com/docs)
 
+直接看结果
+
+| 指标     | GRPO 前（baseline） | GRPO 后           | 变化               |
+| ------ | ---------------- | ---------------- | ---------------- |
+| pass@1 | 38.78% (19/49)   | 77.55% (38/49)   | **+38.77pt（翻倍）** |
+| pass@8 | 59.18% (29/49)   | 79.59% (39/49)   | +20.41pt         |
+| 逐样本正确率 | 36.73% (144/392) | 74.49% (292/392) | +37.76pt         |
 
 ## 1. 设计目标与边界
 
@@ -199,6 +206,63 @@ grpo/
 - 当前奖励是 SQL 结果验证的 outcome 及过程门槛分项，不是训练好的 PRM。若扩展为多步 Agent 轨迹，只有在能可靠标注中间步骤质量、并验证不会鼓励跳步时，才考虑引入过程奖励模型或 step reward。
 - 若未来奖励出现极端长尾或异常值，可先检查 SQL 执行错误、gold 和奖励分布；必要时评估 reward clipping/normalization，并监测裁剪前后分布，防止掩盖数据或环境故障。当前实现不应默认假设已做这些处理。
 
+#### 6.3.1 warning 门禁（方案 A）：execution 分只在「无 warning」时给
+
+**背景问题：warning ≠ error，类型错误的 SQL 仍能「执行成功」并拿 execution 分。**
+
+MySQL 的 warning（如 `Truncated incorrect DOUBLE value: '2025Q1'`、`Incorrect datetime value: '2025'`）不是异常，不会触发 `try/except`；SQL 依然 `execute_ok=True`。于是模型生成的「类型错误但语法合法」的 SQL 能稳定拿到 execution 分，形成 reward hacking——典型写法：
+
+```sql
+-- 会逐行刷 warning（Truncated incorrect DOUBLE value），但仍执行成功：
+CAST(f.date_id AS DOUBLE) = CAST(CONCAT(dd.year, dd.quarter) AS DOUBLE)
+```
+
+`CONCAT('2025', 'Q1') = '2025Q1'` 无法转成 double，每扫描一行刷一条 warning（`fact_order` 有 200+ 行就刷 200+ 条），但 SQL 本身执行成功。
+
+**方案 A 决策：把「能执行」收紧为「干净执行」。** `reward.py` 执行成功后查询 `SHOW WARNINGS`，只要有任何 warning，execution 分直接清零（不设独立 warning 加分项，避免模型学会「无 warning 但答非所问」的新空子）。逻辑：
+
+```python
+# 执行成功后，在 rollback 前用同一 session 查 warning
+warning_rows = await session.execute(text("SHOW WARNINGS"))
+result.has_warning = bool(warning_rows.fetchall())
+if result.has_warning:
+    components["execution"] = 0.0   # 有 warning：execution 分清零（硬门禁）
+else:
+    components["execution"] = cfg.execution_score
+```
+
+**分工约定**：warning 只影响 `execution` 分，不影响 `correctness` 分——`correctness` 只看「执行结果与 gold 是否一致」，结果碰巧对但实现脏的 SQL 不因 warning 扣正确分；warning 归 execution 管。`RewardResult` 新增 `has_warning` 字段，便于后续监控「脏 SQL 比例」。
+
+**正确写法对照**（避免类型转换类 warning）：
+
+```sql
+-- 错误（刷 warning）：CAST 硬转类型比较
+WHERE CAST(f.date_id AS DOUBLE) = CAST(CONCAT(dd.year, dd.quarter) AS DOUBLE)
+-- 正确：直接用 dim_date 的 year / quarter 字段过滤
+WHERE dd.year = 2025 AND dd.quarter = 'Q1'
+-- 或（不用 dim_date，直接用 date_id 整数范围）
+WHERE f.date_id >= 20250101 AND f.date_id < 20250401
+```
+
+> 注意区分：`CAST(20250101 AS DATE)` 不刷 warning（整数 `20250101` 是合法 YYYYMMDD，能正确解析）；真正刷 `Incorrect datetime value` 的是 `STR_TO_DATE('2025', '%Y')` 这类字符串解析。`2025-01-01`（无引号）则是算术表达式 `2025-1-1=2023`，静默算错且无 warning，属于另一类隐患。
+
+#### 6.3.2 loss 可以为负，且「越负越好」
+
+GRPO/PPO 类（`loss_fn="ppo"` / `importance_sampling`）的 loss 语义与监督学习的交叉熵 loss 不同，**loss 越负 = 模型当前给「高 advantage（比组内平均更好）的回答」的概率越高**
+**出现负数不是错误**：
+
+- 监督学习（SFT）的交叉熵 loss ≥ 0，越小越好；但 PPO/GRPO 目标是**最大化「优势 × log 概率」**，框架惯例「最小化 loss」会把它取负，即 `loss ≈ -Σ(advantage × logprob)`。
+- 当某 token 的 advantage 为正、且模型给它较高概率时，`advantage × logprob > 0`，取负后 loss < 0。因此 **loss 越负，代表策略越偏向高 advantage 的回答**，方向越对——`-100` 比 `-10` 好。
+
+日志里的两个量含义不同，不要混用：
+
+| 指标 | 含义 | 比较时注意 |
+|---|---|---|
+| `trainer/loss_sum` | 整个 batch 所有 token 的 loss 总和 | 受 token 数量影响大，不同 batch 不可直接比绝对值 |
+| `trainer/loss_mean` | `loss_sum / token_count` | 排除 token 数量差异，更适合跨 step 比较趋势 |
+
+**关键前提**：loss 更负只在「reward 信号干净」时才有意义。若 reward 本身有噪声（如 reward hacking：能执行但答错也拿 execution 分、组内奖励无差异导致 degenerate 高），loss 越负反而可能是「更高效地拟合噪声/钻空子」。判断标准应回归 reward 与 degenerate 比例，而不是只看 loss 负号。
+
 ### 6.4 环境、Rollout 与规模规划
 
 - 每条 SQL rollout 的奖励依赖同一套稳定、可重置/可复现的数据状态。应固定并记录测试数据库快照、schema、参考结果和权限；对有写副作用的工具/环境必须隔离或重置。当前 SQL 奖励强调只读查询，但应用侧安全仍由隔离测试库和只读账号兜底。
@@ -206,7 +270,88 @@ grpo/
 - 当前 `llm-request.py` 对离线 prompt 采样可配置并发；训练侧按 batch 处理 prompt。扩展并发前应分别压测模型采样、数据库评分和训练服务吞吐，设置限流、超时、重试和资源隔离；推理 GPU 与训练 GPU 的资源调度冲突也需单独规划。
 - 数据和算力规模应按任务难度、上下文长度、rollout 数及轨迹长度估算，不直接照搬通用 7B Agent RL 经验值。外部经验中的“数千至数万 prompt、每 prompt 8–32 rollout、数百至数千训练步”等只能作为容量规划参考，不是当前 4B Text-to-SQL 项目的验收门槛。应先用小样本验证奖励可用性、成功率和 rollout 成本，再逐步扩规模。
 
-## 7. 开发与运行规范
+## 7. 模型评估
+
+模型评估用于在训练前建立基线、在训练后验证泛化效果，回答「模型到底会不会做这道 SQL 题」。它独立于训练过程中的 reward 监控（见 6.3），是 held-out 数据的确定性评测。
+
+### 7.1 评估目标与指标
+
+Text-to-SQL 的「正确性」以结果集是否与 `expected_rows` 一致判定（即 `result_correct`），本质是确定性判对错。据此区分两种互补指标：
+
+| 指标 | 定义 | 回答的问题 | 采样方式 |
+|---|---|---|---|
+| **pass@1（贪心正确率）** | 每题采 1 条，`result_correct` 为 True 的比例 | 模型「最优答案」稳不稳 | 每题采 1 条，`temperature=0` |
+| **pass@k** | 每题独立采 k 条，只要有 1 条正确即算通过的比例 | 模型「探索后」能不能找到对的 SQL | 每题采 k 条，`temperature>0` |
+
+- **主对比指标用 pass@1**：零采样噪声，最干净地反映「训练后是否真的变好」。
+- **pass@k 作辅助参考**：反映模型的探索/搜索能力，但带采样方差，需配合固定 seed 控制。
+
+### 7.2 采样参数约定
+
+两类指标的采样参数要求相反，不能混用：
+
+| 指标 | temperature | top_p | seed | 说明 |
+|---|---|---|---|---|
+| pass@k | `0.8` | `1.0` | `42`（固定） | 需要多样性；`temperature=0` 会让 k 条全相同、退化为 pass@1 |
+| pass@1（贪心） | `0` | `1.0` | 无所谓（贪心确定） | 贪心解码每步取 argmax，本身确定，seed 不生效 |
+
+关键约定：
+
+- **pass@k 必须 `temperature>0`**：pass@k 的定义是从模型独立采样 k 条、只要有一条正确即算通过，天然假设随机采样；压到 0 就失去意义。
+- **前后对比误差靠「固定 seed + 大样本量 + 适中温度」控制，而非压温度**：`temperature=0.8` + 固定 `seed=42` 时，同 prompt、同参数下两次评估可复现，唯一变量是模型权重——这正是前后对比要隔离的东西。注意固定 seed 只能保证同一模型版本/部署下可复现，跨版本仍可能漂移。
+- PyTRIO 侧评估采样用 `trio.SamplingParams(..., seed=config.seed)` 固定随机种子；训练采样不固定 seed（训练本就需要随机探索）。
+
+### 7.3 评估数据与流程
+
+- 用独立的 held-out 数据集（测试集，建议按 6.1 的 8:1:1 切分保留 50 条），不得用训练集自身评估，避免过拟合假象。
+- 训练前跑一次得到 baseline，训练后跑一次对比，两次使用**相同**数据集、相同采样参数、相同 seed。
+- 评估结果按难度（easy/medium/hard）和类别分层统计，避免只看整体正确率掩盖某类短板。
+- 训练后评估必须加载训练保存的 LoRA 权重（`save_weights_for_sampler` 或 best 权重），而不是基座模型。
+
+### 7.4 实测评估结果（2026-12-03）
+
+用同一套 49 题测试集（test-messages.jsonl，1 题无 gold 排除在分母外）对 GRPO 训练前后各评估一次，采样 group_size=8：
+
+| 指标     | GRPO 前（baseline） | GRPO 后           | 变化               |
+| ------ | ---------------- | ---------------- | ---------------- |
+| pass@1 | 38.78% (19/49)   | 77.55% (38/49)   | **+38.77pt（翻倍）** |
+| pass@8 | 59.18% (29/49)   | 79.59% (39/49)   | +20.41pt         |
+| 逐样本正确率 | 36.73% (144/392) | 74.49% (292/392) | +37.76pt         |
+
+数据来源：`outputs/grpo前评估结果.txt`、`outputs/grpo后评估结果.txt`。
+
+![GRPO 训练前后评估对比](outputs/eval_before_after.svg)
+
+**解读与注意事项**：
+
+- pass@1 从 38.78% 提升到 77.55%，训练后模型在「最优答案」上的确定性正确率大幅提升，说明 GRPO 在 Text-to-SQL 正确性上产生了显著正向效果。
+- **pass@1 与 pass@8 的差距显著缩小**（前：38.78% vs 59.18%，差 20.4pt；后：77.55% vs 79.59%，差 2.04pt）。这既是「贪心正确率提升」的正面信号，也提示**多样性可能下降**——若评估时固定了 `seed`（如 `SAMPLING_SEED=42`）且每次采样无状态，同 prompt 的 8 条采样可能高度重复，导致 pass@8 逼近 pass@1。若要真实测量 pass@k，需保证同 prompt 的 k 条采样用不同 seed（可复现差异），否则 pass@k 指标失真（详见 7.2）。
+- 训练后仍有 10 题 pass@8=0（0/8 全错），集中在「多表关联 + 时间区间 + 占比/百分比」「GMV/AOV 复合指标」等较难题型，是后续提升重点。
+- 该结果建立在当前 reward 权重（correctness 1.0 主导、warning 门禁）与训练配置之上；不同配置需重新评估，不可直接外推。
+
+### 7.5 训练过程监控指标（SwanLab）
+
+训练侧通过 SwanLab 记录每步指标（数据来源：`swanlog/run-20261203_195223-6c031199`，共 78 步 = 1 epoch × 400 题 ÷ batch 5）。**判断训练好坏看 `reward`↑ 与 `frac_degenerate`↓，不盯 loss 的涨跌**（loss 语义见 6.3.2）。
+
+核心指标曲线（step 0 → 78）：
+
+| 指标 | 首段（step 0~5） | 末段（step 73~78） | 全程范围 | 解读 |
+|---|---|---|---|---|
+| `reward` | 0.028 → 0.258 | 0.98 → 1.29（峰值 1.60） | 0.028 ~ 1.60，均值 0.97 | **持续上升**，模型逐步学会拿 correctness 分 |
+| `frac_degenerate` | 20% → 0% | 50% ~ 80% | 0% ~ 100%，均值 34.8% | 中段稳定在低位，后期又抬升（见下） |
+| `datums` | 32 → 40 | 8 ~ 16 | 0 ~ 40，均值 25.9 | 有效更新样本数，随 degenerate 变化 |
+| `trainer/loss_mean` | 0.003 → 0.032 | 0.001 ~ 0.124 | -0.007 ~ 0.252 | 震荡，正负跳变，**不可当 SFT loss 看单调** |
+| `trainer/token_count` | 6.4w → 6.6w | 0.95w ~ 4w | 5k ~ 8.5w | 随 SQL 长度波动 |
+
+![GRPO 训练过程监控曲线](outputs/train_monitor.svg)
+
+**关键观察**：
+
+- **reward 从 0.028 稳步爬到 1.6（满分）**，是训练有效的最直接证据——模型从「只拿 format/execution 分」进步到「能拿 correctness 满分」，与 7.4 的 pass@1 翻倍相互印证。
+- **`frac_degenerate` 后期又抬升到 50%~80%**：随着模型学会生成高质量 SQL，组内 8 条采样 reward 趋于一致（都接近满分），advantage 归零、组被跳过。这与「前期 degenerate 高（信号差）」性质不同——后期是「已收敛、缺少相对信号」，提示 group_size 或温度可再调以维持探索。
+- loss 全程正负震荡（loss_sum 从 -312 到 +3878），印证 6.3.2：GRPO/PPO loss 无单调趋势，趋势判断应回归 reward 与 degenerate。
+
+## 8. 开发与运行规范
 
 ### 已观察到的约定
 
@@ -232,15 +377,17 @@ grpo/
 - 建立训练后固定验证集和基线对比，跟踪结果集准确率、可执行率、格式合规率及不同难度分层表现。
 - 给奖励比较、SQL 校验、JSONL schema、group advantage 计算和异常路径补充自动化测试；完善 `.gitignore`，管理数据和训练产物。
 
-## 8. 关键约束与风险
+## 9. 关键约束与风险
 
 - **离线采样与训练的语义不同**：前者是 LangChain 客户端独立生成并落盘；后者是 PyTRIO 当前策略现场采样并拿 logprob 的 on-policy 更新。不能将离线 rollout 当作现有训练数据管线。
 - **奖励有效性依赖 gold**：`expected_rows` 缺失或不准确会削弱/污染正确性奖励；结果集正确性不等同于 SQL 字符串完全相同。
 - **数据库执行风险**：只读 SQL 规则、`EXPLAIN`、超时和结果行数限制属于防护措施，不构成操作系统/数据库级完整沙箱；权限、资源隔离需在基础设施侧落实。
 - **模型与数据配置需可追溯**：代码默认值不保证等于实际运行参数，需结合 `.env`、CLI 和实验记录核实具体 run。
 - **训练后验收尚不完整**：当前 `eval.py` 面向离线 rollouts；不能据此声称已经评估训练后模型的泛化效果。
+- **reward hacking 风险（越训越差）**：若 execution/explain 等过程分权重过高、correctness 不主导，模型会学会「生成能执行但类型乱来/答非所问」的 SQL 来稳定拿过程分，正确率随训练步数先升后崩。实测同一 49 题 × 8 采样评估下：baseline pass@1=38.78%，checkpoint-45 步升到 44.90%，继续训到 60 步崩到 28.57%（比 baseline 还低）。需用 checkpoint 定期评估监控正确率曲线，发现「越训越差」立即停训回滚 best 权重。
+- **warning ≠ error 的评估盲区**：MySQL 的 warning（类型转换等）不抛异常、不触发 `try/except`，SQL 仍被判定「执行成功」。若评分只判 `execute_ok` 而不查 warning，类型错误但能执行的 SQL 会白拿 execution 分。方案 A 已通过 `SHOW WARNINGS` 门禁修复（见 6.3.1），但需实测验证 `SHOW WARNINGS` 与执行 SQL 是否在**同一连接**上（连接池切换会导致 warning 丢失、门禁失效）。
 
-## 9. 改进建议与待核实项
+## 10. 改进建议与待核实项
 
 ### 改进建议
 
@@ -258,3 +405,4 @@ grpo/
 - 实际线上采样/训练使用的模型版本、参数和奖励权重，应从有效环境变量、命令行及 SwanLab 运行记录确认；本文不记录 `.env` 私密值。
 - `1.py`、`prompt/提示词`、本地日志和训练 checkpoint 的用途、保留策略及纳入版本管理的边界。
 - 训练后的模型如何加载、评测、发布及回滚；是否已有未纳入当前 `grpo/` 的外部流程。
+- warning 门禁（方案 A）是否真正生效：需喂一条 `CAST(CONCAT(year, quarter) AS DOUBLE)` 之类的脏 SQL 给 `evaluate_sql`，确认 `has_warning=True` 且 `execution=0`；并确认 `SHOW WARNINGS` 与执行 SQL 走在同一连接上（连接池切换会导致 warning 丢失，使门禁静默失效）。

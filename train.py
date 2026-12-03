@@ -19,7 +19,7 @@ advantage，最后用 ``importance_sampling`` loss 更新策略模型（LoRA）�
 
 运行（项目根目录，需先 ``trio login`` 并启动 MySQL 中间件）：
     uv run python grpo/train.py
-    uv run python grpo/train.py --steps 1 --batch-size 2 --group-size 2
+    uv run python grpo/train.py --epochs 1 --batch-size 2 --group-size 2
 
 PyTRIO 服务 + 可访问的 MySQL + 有效的 test-messages.jsonl；SwanLab 取决于是否启用云端记录。
 注意，reward.py 的 SQL 文本检查不等于完整沙箱，建议训练使用隔离的测试数据库和只读账号。
@@ -62,7 +62,7 @@ def _env_int(name: str, default: int) -> int:
         return default
 
 
-def _env_optional_int(name: str, default: int) -> int | None:
+def _env_optional_int(name: str, default: int | None) -> int | None:
     """空环境变量返回 None；未设置或非法时回退默认值。"""
     raw = os.getenv(name)
     if raw is None:
@@ -107,7 +107,8 @@ class TrainConfig:
     validation_input: Path | None
     base_model: str
     lora_rank: int
-    steps: int | None
+    epochs: int
+    max_train_rows: int | None
     batch_size: int
     group_size: int
     max_tokens: int
@@ -120,6 +121,7 @@ class TrainConfig:
     patience: int
     val_interval: int
     do_validation: bool
+    checkpoint_interval: int | None
     swanlab: bool
     swanlab_project: str
     swanlab_experiment: str
@@ -137,7 +139,8 @@ def load_train_config(args: Any) -> TrainConfig:
         validation_input=args.validation_input,
         base_model=args.base_model,
         lora_rank=args.lora_rank,
-        steps=args.steps,
+        epochs=args.epochs,
+        max_train_rows=args.max_train_rows,
         batch_size=args.batch_size,
         group_size=args.group_size,
         max_tokens=args.max_tokens,
@@ -150,6 +153,7 @@ def load_train_config(args: Any) -> TrainConfig:
         patience=args.patience,
         val_interval=args.val_interval,
         do_validation=args.do_validation,
+        checkpoint_interval=args.checkpoint_interval,
         swanlab=args.swanlab,
         swanlab_project=args.swanlab_project,
         swanlab_experiment=args.swanlab_experiment,
@@ -214,10 +218,16 @@ def step1_load_config() -> tuple[TrainConfig, Any]:
         help="LoRA 秩，控制可训练适配器的容量；越大参数量和显存占用通常越高",
     )
     parser.add_argument(
-        "--steps",
+        "--epochs",
         type=int,
-        default=_env_optional_int("GRPO_TRAIN_STEPS", 10),
-        help="训练更新步数；省略时使用 GRPO_TRAIN_STEPS，配置为空则按全量数据计算",
+        default=_env_int("GRPO_TRAIN_EPOCHS", 1),
+        help="训练轮数：每轮 shuffle 全量数据并完整跑一遍。总步数 = epochs * (len(rows)//batch_size)",
+    )
+    parser.add_argument(
+        "--max-train-rows",
+        type=int,
+        default=_env_optional_int("GRPO_TRAIN_MAX_ROWS", None),
+        help="训练数据条数上限：默认加载全量，指定 N 时只取前 N 条（切片）用于快速试跑",
     )
     parser.add_argument(
         "--batch-size",
@@ -290,6 +300,12 @@ def step1_load_config() -> tuple[TrainConfig, Any]:
         type=bool,
         default=_env_bool("GRPO_TRAIN_DO_VALIDATION", True),
         help="是否启用验证集监控与早停。关闭后即使配置了验证集路径也不做验证",
+    )
+    parser.add_argument(
+        "--checkpoint-interval",
+        type=int,
+        default=_env_optional_int("GRPO_TRAIN_CHECKPOINT_INTERVAL", 0),
+        help="每隔多少步保存一次 checkpoint 权重（-ckpt-<step> 后缀）。留空或 0 则按总步数的 20% 自动计算",
     )
     parser.add_argument(
         "--swanlab",
@@ -398,8 +414,8 @@ def step3_init_clients(config: TrainConfig) -> dict[str, Any]:
 
     reward_config = RewardConfig(
         format_score=_env_float("GRPO_REWARD_FORMAT", 0.1),
-        explain_score=_env_float("GRPO_REWARD_EXPLAIN", 0.3),
-        execution_score=_env_float("GRPO_REWARD_EXECUTION", 0.5),
+        explain_score=_env_float("GRPO_REWARD_EXPLAIN", 0.2),
+        execution_score=_env_float("GRPO_REWARD_EXECUTION", 0.2),
         nonempty_score=_env_float("GRPO_REWARD_NONEMPTY", 0.1),
         correctness_score=_env_float("GRPO_REWARD_CORRECTNESS", 1.0),
         timeout_s=_env_float("GRPO_SQL_TIMEOUT_S", 10),
@@ -415,7 +431,7 @@ def step3_init_clients(config: TrainConfig) -> dict[str, Any]:
             config={
                 "base_model": config.base_model,
                 "lora_rank": config.lora_rank,
-                "steps": config.steps,
+                "epochs": config.epochs,
                 "batch_size": config.batch_size,
                 "group_size": config.group_size,
                 "max_tokens": config.max_tokens,
@@ -610,15 +626,15 @@ def step8_update(training_client: Any, datums: list[trio.Datum], adam_params: tr
     # loss = -ppo_objective.sum()
     #以上是手搓实现方式
     #grpo目标函数，实际和ppo一样，只是奖励里面PPO 去掉 critic，换成组内相对基线
-    # fwd_bwd_future = training_client.forward_backward(
-    #     datums,
-    #     loss_fn="importance_sampling",
-    # )
     fwd_bwd_future = training_client.forward_backward(
         datums,
-        loss_fn="ppo",
-        loss_fn_config={"clip_low_threshold": 0.8, "clip_high_threshold": 1.2}
+        loss_fn="importance_sampling",
     )
+    # fwd_bwd_future = training_client.forward_backward(
+    #     datums,
+    #     loss_fn="ppo",
+    #     loss_fn_config={"clip_low_threshold": 0.8, "clip_high_threshold": 1.2}
+    # )
     optim_future = training_client.optim_step(adam_params)
     fwd_bwd_result = fwd_bwd_future.result()
     optim_future.result()
@@ -634,6 +650,8 @@ def step9_log(
     metrics: dict[str, Any],
     loss_metrics: dict,
     best_val_accuracy: float = -1.0,
+    total_steps: int | None = None,
+    epoch: int | None = None,
 ) -> None:
     """把本步指标写入 SwanLab 并打印一行摘要。验证集指标以 val/ 前缀记录。"""
     import swanlab
@@ -656,8 +674,11 @@ def step9_log(
         f"trainer/{key}: {value:.6g}" if isinstance(value, (int, float)) else f"trainer/{key}: {value}"
         for key, value in loss_metrics.items()
     )
+    step_label = f"{step:3d}/{total_steps}" if total_steps else f"{step:3d}"
+    if epoch is not None:
+        step_label = f"E{epoch} {step_label}"
     summary = (
-        f"Step {step:3d} | reward: {metrics['mean_reward']:.3f} | "
+        f"Step {step_label} | reward: {metrics['mean_reward']:.3f} | "
         f"degenerate: {metrics['frac_degenerate']:.0%} | datums: {metrics['datums']}"
     )
     if "val_accuracy" in metrics:
@@ -735,6 +756,11 @@ def main() -> None:
         raise SystemExit(f"输入 {config.input} 没有可训练样本（需含 user.content 与 expected_rows）")
     print(f"加载 {len(rows)} 条训练样本（均有 gold）")
 
+    # 训练数据量控制：指定上限时只取前 N 条（切片），默认全量。放在步数推导之前，切片后的 len(rows) 才是真实训练量。
+    if config.max_train_rows is not None and config.max_train_rows > 0:
+        rows = rows[:config.max_train_rows]
+        print(f"按 max_train_rows={config.max_train_rows} 切片，实际训练 {len(rows)} 条")
+
     # step2.5：验证集（可选）。未配置或不启用 do_validation 则不做验证监控与早停。
     val_rows: list[PromptRow] = []
     if config.do_validation and config.validation_input is not None:
@@ -757,9 +783,19 @@ def main() -> None:
     reward_config = ctx["reward_config"]
     swanlab_run = ctx["swanlab_run"]
 
-    # 未指定固定步数时按数据集大小计算训练步数。
-    steps = len(rows) if config.steps is None else config.steps
+    # 总步数由 epoch 推导：每步处理 batch_size 道题，一轮全量数据约 len(rows)//batch_size 步。
+    steps_per_epoch = len(rows) // config.batch_size
+    steps = config.epochs * steps_per_epoch
     metrics_history: list[dict[str, Any]] = []
+
+    # checkpoint 间隔：显式配置则用之；否则按总步数的 20% 自动计算（每 20% 存一次，共 5 个点）。
+    checkpoint_interval = config.checkpoint_interval or 0
+    if checkpoint_interval <= 0:
+        checkpoint_interval = max(1, steps // 5)
+    print(
+        f"训练 epochs={config.epochs}，每轮 {steps_per_epoch} 步，共 {steps} 步；"
+        f"每 {checkpoint_interval} 步保存一次 checkpoint（约每 20% 一次）"
+    )
 
     # 早停状态：best 验证正确率 + 连续未刷新计数。仅在配置了验证集时生效。
     best_val_accuracy = -1.0
@@ -767,93 +803,115 @@ def main() -> None:
     best_weights_name: str | None = None
     stopped_early = False
 
+    # 全局递增步号：跨 epoch 连续编号，用于 SwanLab 记录、checkpoint 命名与日志展示。
+    global_step = 0
+
     try:
-        for step in range(steps):
-            # 每步取 batch-size 道题（回绕取模，允许 steps 超过数据量）。
-            batch_indices = [(step * config.batch_size + off) % len(rows) for off in range(config.batch_size)]
-            batch_rows = [rows[i] for i in batch_indices]
+        for epoch in range(config.epochs):
+            # 每个 epoch 前 shuffle 全量索引，避免固定顺序带来的采样偏差。
+            indices = list(range(len(rows)))
+            random.shuffle(indices)
 
-            # 采样必须用当前策略：每步先保存临时权重并建 sampler。
-            sampling_client = training_client.save_weights_and_get_sampling_client()
+            for i in range(0, len(rows), config.batch_size):
+                step = global_step
+                global_step += 1
+                # 取本步 batch-size 道题（顺序取自 shuffle 后的索引，最后不足一个 batch 的部分保留）。
+                batch_rows = [rows[j] for j in indices[i:i + config.batch_size]]
 
-            datums: list[trio.Datum] = []
-            prompt_mean_rewards: list[float] = []
-            n_degenerate = 0
-            rollout_groups: list[tuple[list[int], list[RolloutSample], Any]] = []
+                # 采样必须用当前策略：每步先保存临时权重并建 sampler。
+                sampling_client = training_client.save_weights_and_get_sampling_client()
 
-            for row in batch_rows:
-                prompt_tokens = tokenizer.encode(row.prompt, add_special_tokens=False)
-                samples = step4_rollout_group(
-                    sampling_client, tokenizer, row, ctx["sampling_params"], config.group_size
-                )
-                rollout_groups.append((prompt_tokens, samples, row.expected_rows))
+                datums: list[trio.Datum] = []
+                prompt_mean_rewards: list[float] = []
+                n_degenerate = 0
+                rollout_groups: list[tuple[list[int], list[RolloutSample], Any]] = []
 
-            step5_score_step(
-                [(samples, expected_rows) for _, samples, expected_rows in rollout_groups],
-                db_url,
-                reward_config,
-            )
+                for row in batch_rows:
+                    prompt_tokens = tokenizer.encode(row.prompt, add_special_tokens=False)
+                    samples = step4_rollout_group(
+                        sampling_client, tokenizer, row, ctx["sampling_params"], config.group_size
+                    )
+                    rollout_groups.append((prompt_tokens, samples, row.expected_rows))
 
-            for prompt_tokens, samples, _ in rollout_groups:
-                mean_reward = step6_compute_advantages(samples)
-                prompt_mean_rewards.append(mean_reward)
-
-                # 整组 reward 相同 -> advantage 全 0，无相对信号，跳过。
-                if all(s.advantage == 0.0 for s in samples):
-                    n_degenerate += 1
-                    continue
-                for s in samples:
-                    datums.append(step7_build_datum(prompt_tokens, s))
-
-            # step8：更新
-            loss_metrics = step8_update(training_client, datums, ctx["adam_params"]) if datums else {}
-
-            mean_reward = sum(prompt_mean_rewards) / len(prompt_mean_rewards)
-            frac_degenerate = n_degenerate / len(prompt_mean_rewards)
-            metrics = {
-                "mean_reward": mean_reward,
-                "frac_degenerate": frac_degenerate,
-                "datums": len(datums),
-            }
-
-            # step11：验证集评估（每 val_interval 步跑一次，其余步复用上一步结果，节省模型 reload 开销）
-            if val_rows and (step % config.val_interval == 0 or step == steps - 1):
-                val_metrics = step11_eval_validation(
-                    sampling_client,
-                    tokenizer,
-                    val_rows,
-                    ctx["validation_sampling_params"],
+                step5_score_step(
+                    [(samples, expected_rows) for _, samples, expected_rows in rollout_groups],
                     db_url,
                     reward_config,
                 )
-                metrics["val_accuracy"] = val_metrics["val_accuracy"]
-                metrics["val_reward"] = val_metrics["val_reward"]
-                metrics["val_n"] = val_metrics["val_n"]
 
-                # 早停判断：刷新 best 则存 -best 权重并重置计数，否则累加。
-                if val_metrics["val_accuracy"] > best_val_accuracy:
-                    best_val_accuracy = val_metrics["val_accuracy"]
-                    no_improve_steps = 0
-                    best_weights_name = f"{config.weights_name}-best"
-                    best_result = training_client.save_weights_for_sampler(name=best_weights_name).result()
-                    print(
-                        f"刷新最佳验证正确率 {best_val_accuracy:.3f}，已保存 best 权重 {best_weights_name} "
-                        f"({best_result.path})"
+                for prompt_tokens, samples, _ in rollout_groups:
+                    mean_reward = step6_compute_advantages(samples)
+                    prompt_mean_rewards.append(mean_reward)
+
+                    # 整组 reward 相同 -> advantage 全 0，无相对信号，跳过。
+                    if all(s.advantage == 0.0 for s in samples):
+                        n_degenerate += 1
+                        continue
+                    for s in samples:
+                        datums.append(step7_build_datum(prompt_tokens, s))
+
+                # step8：更新
+                loss_metrics = step8_update(training_client, datums, ctx["adam_params"]) if datums else {}
+
+                mean_reward = sum(prompt_mean_rewards) / len(prompt_mean_rewards)
+                frac_degenerate = n_degenerate / len(prompt_mean_rewards)
+                metrics = {
+                    "mean_reward": mean_reward,
+                    "frac_degenerate": frac_degenerate,
+                    "datums": len(datums),
+                }
+
+                # step11：验证集评估（每 val_interval 步跑一次，其余步复用上一步结果，节省模型 reload 开销）
+                if val_rows and (step % config.val_interval == 0 or step == steps - 1):
+                    val_metrics = step11_eval_validation(
+                        sampling_client,
+                        tokenizer,
+                        val_rows,
+                        ctx["validation_sampling_params"],
+                        db_url,
+                        reward_config,
                     )
-                else:
-                    no_improve_steps += 1
-                    if no_improve_steps >= config.patience:
+                    metrics["val_accuracy"] = val_metrics["val_accuracy"]
+                    metrics["val_reward"] = val_metrics["val_reward"]
+                    metrics["val_n"] = val_metrics["val_n"]
+
+                    # 早停判断：刷新 best 则存 -best 权重并重置计数，否则累加。
+                    if val_metrics["val_accuracy"] > best_val_accuracy:
+                        best_val_accuracy = val_metrics["val_accuracy"]
+                        no_improve_steps = 0
+                        best_weights_name = f"{config.weights_name}-best"
+                        best_result = training_client.save_weights_for_sampler(name=best_weights_name).result()
                         print(
-                            f"早停：验证正确率连续 {no_improve_steps} 步未刷新最佳 {best_val_accuracy:.3f}，"
-                            f"在第 {step} 步停止训练"
+                            f"刷新最佳验证正确率 {best_val_accuracy:.3f}，已保存 best 权重 {best_weights_name} "
+                            f"({best_result.path})"
                         )
-                        stopped_early = True
+                    else:
+                        no_improve_steps += 1
+                        if no_improve_steps >= config.patience:
+                            print(
+                                f"早停：验证正确率连续 {no_improve_steps} 步未刷新最佳 {best_val_accuracy:.3f}，"
+                                f"在第 {step} 步停止训练"
+                            )
+                            stopped_early = True
 
-            metrics_history.append({**metrics, "loss": loss_metrics})
+                metrics_history.append({**metrics, "loss": loss_metrics})
 
-            # step9：记录
-            step9_log(swanlab_run, step, metrics, loss_metrics, best_val_accuracy)
+                # step9：记录
+                step9_log(
+                    swanlab_run, step, metrics, loss_metrics, best_val_accuracy,
+                    total_steps=steps, epoch=epoch,
+                )
 
+                # 周期性 checkpoint：每 checkpoint_interval 步保存一次，防止中断/欠费/网络异常丢失全部进度。
+                if step > 0 and step % checkpoint_interval == 0:
+                    ckpt_name = f"{config.weights_name}-ckpt-{step}"
+                    ckpt_result = training_client.save_weights_for_sampler(name=ckpt_name).result()
+                    print(f"已保存 checkpoint: name={ckpt_name} path={ckpt_result.path}")
+
+                if stopped_early:
+                    break
+
+            # 早停触发时跳出外层 epoch 循环。
             if stopped_early:
                 break
 
@@ -862,6 +920,27 @@ def main() -> None:
         if best_weights_name:
             print(f"训练完成，最佳验证正确率 {best_val_accuracy:.3f}，best 权重 {best_weights_name}")
         print(f"训练完成，共 {len(metrics_history)} 步（{'早停' if stopped_early else '未早停'}）。metrics_history 长度 = {len(metrics_history)}")
+    except (KeyboardInterrupt, Exception):
+        # 异常中断兜底：网络/欠费/服务异常/手动 Ctrl-C 等导致训练中途退出时，
+        # 尽量抢救当前进度，避免已完成的进度全部丢失。
+        # 只接 KeyboardInterrupt（Ctrl-C）和普通异常；不接 SystemExit 等控制流异常，
+        # 以免把正常的退出（如 SystemExit）误判为"训练中断"去抢救保存。
+        print("检测到异常中断，正在尝试保存当前权重以抢救进度 ...")
+        # 1) 训练状态（模型权重 + 优化器状态）：完整 checkpoint，用于从断点继续训练。
+        try:
+            state_name = f"{config.weights_name}-interrupted-state-{int(time.time())}"
+            state_result = training_client.save_state(name=state_name).result()
+            print(f"已保存中断恢复训练状态: name={state_name} path={state_result.path}")
+        except BaseException as state_err:
+            print(f"警告：中断恢复训练状态保存失败（可能服务已不可达）: {state_err!r}")
+        # 2) 推理权重：即使训练状态保存失败，也尽量留下可用于采样/部署的 LoRA 权重。
+        try:
+            rescue_name = f"{config.weights_name}-interrupted-{int(time.time())}"
+            rescue_result = training_client.save_weights_for_sampler(name=rescue_name).result()
+            print(f"已保存中断恢复推理权重: name={rescue_name} path={rescue_result.path}")
+        except BaseException as rescue_err:
+            print(f"警告：中断恢复推理权重保存失败（可能服务已不可达）: {rescue_err!r}")
+        raise
     finally:
         # DB engine 已在每个 step 的评分事件循环内释放。
         if swanlab_run is not None:

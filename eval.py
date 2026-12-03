@@ -182,7 +182,7 @@ def render_report(result: dict[str, Any]) -> str:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--rollouts", type=Path, default=ROOT / "grpo/outputs/test-messages_20261203_135442.jsonl")
+    parser.add_argument("--rollouts", type=Path, default=ROOT / "grpo/outputs/test-messages_20261203_210401.jsonl")
     parser.add_argument("--json", action="store_true", help="以 JSON 输出完整明细（默认打印可读报告）")
     parser.add_argument(
         "--out",

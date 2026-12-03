@@ -2,8 +2,8 @@
 
 奖励项：
 - SQL 可提取且非空：+0.1
-- MySQL EXPLAIN 成功：+0.5
-- SQL 执行成功：+0.5
+- MySQL EXPLAIN 成功：+0.5，
+- SQL 执行成功：+0.5  仅「干净执行（无 warning 无 error）」才给；有 warning 则清零
 - 结果非空且不全为 NULL：+0.1
 - 结果与期望答案（expected_rows）一致：+1.0（有 gold 时才参与）
 
@@ -28,8 +28,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 @dataclass(frozen=True)
 class RewardConfig:
     format_score: float = 0.1
-    explain_score: float = 0.3
-    execution_score: float = 0.5
+    explain_score: float = 0.2
+    execution_score: float = 0.2  # 仅「干净执行（无 warning 无 error）」才给；有 warning 则清零（方案 A 门禁）
     nonempty_score: float = 0.1
     correctness_score: float = 1.0  # 结果与 expected_rows 完全一致时的奖励
     timeout_s: float = 10.0  # SQL 的 EXPLAIN 和实际执行分别最多等待 10 秒；超时就停止该步骤
@@ -50,6 +50,7 @@ class RewardResult:
     result_correct: bool | None = None  # None=无 gold 未判定；True/False=与 expected_rows 比较结果
     rejected: bool = False
     error: str | None = None
+    has_warning: bool = False  # 执行阶段是否产生 warning（如隐式类型转换）；有 warning 时 execution 分清零
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -304,7 +305,25 @@ async def evaluate_sql(
         result.execute_ok = True
         result.result_rows = len(rows)
         result.result_nonempty = _has_useful_result(rows)
-        components["execution"] = cfg.execution_score
+
+        # 方案 A：warning 门禁 ——「能执行」收紧为「干净执行」。
+        # 类型错误但语法合法的 SQL（如 CAST('2025Q1' AS DOUBLE)）能执行成功，
+        # 但会逐行刷 warning（Truncated incorrect DOUBLE value / Incorrect datetime value）。
+        # 这类 SQL 是 reward hacking 的温床：拿 execution 分却答非所问。故一旦有 warning，
+        # execution 分清零，迫使模型学会「无类型转换的干净写法」。
+        try:
+            warning_rows = await _run_with_timeout(
+                session.execute(text("SHOW WARNINGS")), cfg.timeout_s
+            )
+            warnings_fetched = warning_rows.fetchall()
+            result.has_warning = bool(warnings_fetched)
+        except Exception:  # SHOW WARNINGS 本身失败不影响主流程，按无 warning 处理
+            result.has_warning = False
+
+        if result.has_warning:
+            components["execution"] = 0.0  # 有 warning：execution 分清零（方案 A 硬门禁）
+        else:
+            components["execution"] = cfg.execution_score
         if result.result_nonempty:
             components["nonempty"] = cfg.nonempty_score
         if expected_rows is not None:

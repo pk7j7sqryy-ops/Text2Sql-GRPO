@@ -24,7 +24,6 @@ from typing import Any
 from dotenv import load_dotenv
 from langchain_openai import ChatOpenAI
 from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker
-from tqdm.gui import tqdm
 
 ROOT = Path(__file__).resolve().parents[1]
 GRPO_DIR = ROOT / "grpo"
@@ -86,6 +85,7 @@ def build_llm() -> ChatOpenAI:
         top_p=env_float("GRPO_TOP_P", 0.95),
         max_tokens=env_int("GRPO_MAX_TOKENS", 512),
         max_retries=env_int("GRPO_LLM_MAX_RETRIES", 3),
+        # seed=env_int("SAMPLING_SEED", 42),
         timeout=env_float("GRPO_LLM_TIMEOUT_S", 60),
         extra_body={"enable_thinking": False},
     )
@@ -268,8 +268,8 @@ async def main() -> None:
     engine, session_factory = build_session_factory()
     reward_config = RewardConfig(
         format_score=env_float("GRPO_REWARD_FORMAT", 0.1),
-        explain_score=env_float("GRPO_REWARD_EXPLAIN", 0.5),
-        execution_score=env_float("GRPO_REWARD_EXECUTION", 0.5),
+        explain_score=env_float("GRPO_REWARD_EXPLAIN", 0.2),
+        execution_score=env_float("GRPO_REWARD_EXECUTION", 0.2),
         nonempty_score=env_float("GRPO_REWARD_NONEMPTY", 0.1),
         correctness_score=env_float("GRPO_REWARD_CORRECTNESS", 1.0),
         timeout_s=env_float("GRPO_SQL_TIMEOUT_S", 10),
@@ -280,7 +280,7 @@ async def main() -> None:
 
     async def guarded(index: int, row: dict[str, Any]) -> dict[str, Any]:
         async with prompt_semaphore:
-            return await process_prompt(
+            result = await process_prompt(
                 index,
                 row,
                 args.group_size,
@@ -289,6 +289,18 @@ async def main() -> None:
                 semaphore,
                 reward_config,
             )
+        # 实时进度：每完成一条 prompt 就打印，避免整个采样过程静默无输出。
+        spread = result.get("score_spread", {})
+        err = result.get("error")
+        if err:
+            print(f"  [{index + 1}/{len(rows)}] prompt[{index}] 失败: {err}", flush=True)
+        else:
+            print(
+                f"  [{index + 1}/{len(rows)}] prompt[{index}] 完成 "
+                f"scores={spread.get('unique_scores')} range={spread.get('range')}",
+                flush=True,
+            )
+        return result
 
     started = time.perf_counter()
     try:
@@ -319,9 +331,6 @@ async def main() -> None:
     spread_count = sum(1 for result in results if result.get("score_spread", {}).get("has_spread"))
     valid = sum(1 for result in results if result.get("score_spread", {}).get("count", 0))
     print(f"完成: prompts={len(results)} group_size={args.group_size} 有分差={spread_count}/{valid} 输出={args.output}")
-    for result in tqdm(results):
-        spread = result.get("score_spread", {})
-        print(f"  prompt[{result['prompt_index']}]: scores={spread.get('unique_scores')} range={spread.get('range')}")
 
 
 if __name__ == "__main__":
