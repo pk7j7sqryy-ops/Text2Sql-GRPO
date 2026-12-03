@@ -2,17 +2,24 @@
 
 **代码与复现资源**
 
-- 完整代码：[pytrio_jev](https://github.com/pk7j7sqryy-ops/pytrio_jev) / 快速启动：[`start.md`](https://github.com/pk7j7sqryy-ops/pytrio_jev)
+- 完整代码：[pytrio_jev](https://github.com/pk7j7sqryy-ops/Text2Sql-GRPO.git) 
 - 训练数据：种子数据+人工
 - SwanLab：[查看本次实验公开的训练记录](https://swanlab.cn/@js9527/grpo-qwen35-4b-text2sql/v0/runs/z0j4pth0hy2bxktzrdpjr/chart?utm_source=website_qr&utm_medium=qr_scan)
 - PyTRIO：[官网](https://pytrio.com) / [官方文档](https://docs.pytrio.com/docs)
 
-> 文档基线：以仓库当前代码为准；“建议”是改进方向，不代表已实现；无法从代码确认的事项标为“待核实”。
-> 范围：`grpo/` 下的 Text-to-SQL GRPO 数据采集、离线采样评估与在线训练，以及它们依赖的主应用服务。
 
 ## 1. 设计目标与边界
 
-`grpo` 当前提供一条围绕 Text-to-SQL 的实验链路：从现有 DataAgent 收集 SQL 生成 prompt 和可用 gold 结果；对 prompt 做独立多次采样并分析奖励分布；训练入口则基于同一批 messages 在线采样、计算奖励和组内优势，更新策略模型 LoRA 参数。
+初始数据较差，
+============================================================  
+rollouts 准确率事前测评  
+============================================================  
+pass@1 准确率 : 38.78%  (19/49)  
+pass@8 准确率 : 59.18%  (29/49)  
+逐样本正确率 : 36.73%  (144/392)  
+无 gold 题数  : 1（排除在准确率分母外）
+
+为解决准确率较低问题，采用grpo，`grpo` 当前提供一条围绕 Text-to-SQL 的实验链路：从现有 DataAgent 收集 SQL 生成 prompt 和可用 gold 结果；对 prompt 做独立多次采样并分析奖励分布；训练入口则基于同一批 messages 在线采样、计算奖励和组内优势，更新策略模型 LoRA 参数。
 
 当前能力不等同于完整的模型生产闭环：仓库中可见训练权重保存和离线 rollout 分析，但未发现独立的训练后 held-out 评估、模型部署/推理适配、数据集版本管理或实验自动化流水线。
 
