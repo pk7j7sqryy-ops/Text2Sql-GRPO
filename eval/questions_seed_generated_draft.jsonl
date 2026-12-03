@@ -1,0 +1,24 @@
+{"id":"q101","category":"group_by","difficulty":"easy","query":"按订单日期统计每天的订单笔数。","expected_rows":null,"reference_sql":null,"source":"ai_generated_draft","review_status":"needs_gold"}
+{"id":"q102","category":"group_by","difficulty":"easy","query":"按客户编号汇总每位客户的订单金额。","expected_rows":null,"reference_sql":null,"source":"ai_generated_draft","review_status":"needs_gold"}
+{"id":"q103","category":"group_by","difficulty":"easy","query":"按商品编号统计累计售出件数。","expected_rows":null,"reference_sql":null,"source":"ai_generated_draft","review_status":"needs_gold"}
+{"id":"q104","category":"filter_value","difficulty":"easy","query":"订单编号为 ORD20250101001 的订单金额和商品购买数量分别是多少？","expected_rows":null,"reference_sql":null,"source":"ai_generated_draft","review_status":"needs_gold"}
+{"id":"q105","category":"filter_value","difficulty":"easy","query":"购买数量大于等于 8 件的订单有哪些？请返回订单编号和购买数量。","expected_rows":null,"reference_sql":null,"source":"ai_generated_draft","review_status":"needs_gold"}
+{"id":"q106","category":"filter_value","difficulty":"easy","query":"2025年2月1日这一天的订单金额总和是多少？","expected_rows":null,"reference_sql":null,"source":"ai_generated_draft","review_status":"needs_gold"}
+{"id":"q107","category":"count_distinct","difficulty":"easy","query":"有订单记录的不同商品一共有多少种？","expected_rows":null,"reference_sql":null,"source":"ai_generated_draft","review_status":"needs_gold"}
+{"id":"q108","category":"count_distinct","difficulty":"easy","query":"2025年第一季度下单的不同客户有多少位？","expected_rows":null,"reference_sql":null,"source":"ai_generated_draft","review_status":"needs_gold"}
+{"id":"q109","category":"topn","difficulty":"medium","query":"按客户汇总订单金额，列出消费金额最高的前5位客户及其金额。","expected_rows":null,"reference_sql":null,"source":"ai_generated_draft","review_status":"needs_gold"}
+{"id":"q110","category":"topn","difficulty":"medium","query":"列出2025年第一季度销售额最高的前5个下单日期及各自销售额；同金额按日期升序排列。","expected_rows":null,"reference_sql":null,"source":"ai_generated_draft","review_status":"needs_gold"}
+{"id":"q111","category":"topn","difficulty":"medium","query":"按商品汇总销售件数，列出销量最高的前5个商品名称和销量。","expected_rows":null,"reference_sql":null,"source":"ai_generated_draft","review_status":"needs_gold"}
+{"id":"q112","category":"relative_time","difficulty":"medium","query":"2025年第一季度每个月的订单笔数分别是多少？","expected_rows":null,"reference_sql":null,"source":"ai_generated_draft","review_status":"needs_gold"}
+{"id":"q113","category":"relative_time","difficulty":"medium","query":"比较2025年1月和2025年2月的订单金额总和，分别是多少？","expected_rows":null,"reference_sql":null,"source":"ai_generated_draft","review_status":"needs_gold"}
+{"id":"q114","category":"relative_time","difficulty":"medium","query":"2025年1月和2月各有多少笔订单？2月比1月多了或少了多少笔？","expected_rows":null,"reference_sql":null,"source":"ai_generated_draft","review_status":"needs_gold"}
+{"id":"q115","category":"metric","difficulty":"medium","query":"按会员等级统计2025年第一季度的GMV和平均订单金额（AOV）。","expected_rows":null,"reference_sql":null,"source":"ai_generated_draft","review_status":"needs_gold"}
+{"id":"q116","category":"metric","difficulty":"medium","query":"按商品类别统计2025年第一季度的GMV。","expected_rows":null,"reference_sql":null,"source":"ai_generated_draft","review_status":"needs_gold"}
+{"id":"q117","category":"join_multi","difficulty":"hard","query":"按大区和会员等级统计订单金额总和，并按大区、会员等级分组展示。","expected_rows":null,"reference_sql":null,"source":"ai_generated_draft","review_status":"needs_gold"}
+{"id":"q118","category":"join_multi","difficulty":"hard","query":"统计2025年第一季度各省份、各商品类别的订单笔数和销售件数。","expected_rows":null,"reference_sql":null,"source":"ai_generated_draft","review_status":"needs_gold"}
+{"id":"q119","category":"join_multi","difficulty":"hard","query":"列出2025年第一季度每个大区销售额最高的商品类别及其销售额。","expected_rows":null,"reference_sql":null,"source":"ai_generated_draft","review_status":"needs_gold"}
+{"id":"q120","category":"join_multi","difficulty":"hard","query":"统计2025年第一季度女性会员中，每个会员等级的客户数和订单金额总和。","expected_rows":null,"reference_sql":null,"source":"ai_generated_draft","review_status":"needs_gold"}
+{"id":"q121","category":"ratio","difficulty":"hard","query":"计算2025年第一季度各月、各商品类别的销售额及其占当月销售总额的比例。","expected_rows":null,"reference_sql":null,"source":"ai_generated_draft","review_status":"needs_gold"}
+{"id":"q122","category":"ratio","difficulty":"hard","query":"计算2025年第一季度各大区的订单金额占全部订单金额的比例。","expected_rows":null,"reference_sql":null,"source":"ai_generated_draft","review_status":"needs_gold"}
+{"id":"q123","category":"ratio","difficulty":"hard","query":"按会员等级统计订单金额，并计算每个等级的金额占总金额的百分比。","expected_rows":null,"reference_sql":null,"source":"ai_generated_draft","review_status":"needs_gold"}
+{"id":"q124","category":"join_multi","difficulty":"hard","query":"找出2025年第一季度每个省份销售额最高的前2个商品，返回省份、商品名称、销售额和省内排名；同金额按商品编号升序决定名次。","expected_rows":null,"reference_sql":null,"source":"ai_generated_draft","review_status":"needs_gold"}

@@ -1,0 +1,81 @@
+ 按照这个要求生成种子数据，训练400，验证50，测试50，比例8：1：1，
+ 数据难度`easy/medium/hard` 约按 `7:2:1`，
+ 还有些要求按照6. 数据与质量约定来，
+ 格式参考{"id":"q124","category":"join_multi","difficulty":"hard","query":"找出2025年第一季度每个省份销售额最高的前2个商品，返回省份、商品名称、销售额和省内排名；同金额按商品编号升序决定名次。","expected_rows":null,"reference_sql":null,"source":"ai_generated_draft","review_status":"needs_gold"}
+
+
+熟悉目前的项目，我要一个整体的概要设计的总纲，主要包含以下内容
+技术框架、模块、核心流程、目录结构、开发规范、架构图
+目前我了解的核心流程是
+1、data.py文件处理从种子问题 JSONL 逐条读取 query，生成messages.jsonl每条记录对齐训练样本格式
+2、llm-request.py对每个收集到的 user prompt 独立采样 N 条 SQL，并逐条计算奖励，输出rollouts_20261202_083546.jsonl采样奖励结果
+3、reward.py奖励设计模块
+4、train.py实际grpo训练模块
+
+根据以上参考信息补充优化概要设计总纲
+
+
+
+奖励函数设计可以参考/Users/sunqiyu/AiLLM/document/all_project/all_project/11_rl/tc_gitee/bj-0615/代码/day04/text2sql_grpo，以及本项目中的/Users/sunqiyu/AiLLM/document/all_project/all_project/12_pj/shopkeeper-2sql/data-agent/app/agent/nodes/validate_sql.py和/Users/sunqiyu/AiLLM/document/all_project/all_project/12_pj/shopkeeper-2sql/data-agent/app/agent/nodes/correct_sql.py
+你先看看 给我说说奖励设计方案，我个人建议可以这样
+validate_sql的node节点中explain {sql}，成功0.5分，失败0分
+execute_sql的node节点中执行成功0.5分，失败0分
+
+你看还有没有更丰富的奖励设计，你给我下方案
+
+
+
+目标：
+完善llm-request.py和reward.py，主要对同一个 user prompt（刚刚data收集的 messages里的user和其content部分），给模型独立跑 N次（假如同一条跑4次，group_size=4），得到N条独立的 assistant 输出（N条 SQL），然后每条走你的 reward 打分，看 N 个分数能不能拉开差距。
+背景
+1、刚刚data收集的 messages里的user和其content部分，是模型的输入，数据在/Users/sunqiyu/AiLLM/document/all_project/all_project/12_pj/shopkeeper-2sql/data-agent/grpo/data/messages.jsonl
+2、奖励函数设计为这样：
+   SQL 能成功提取且非空，加 0.1 分；
+   EXPLAIN 校验通过，加 0.5 分；--参考validate_sql的node节点中explain {sql}
+   SQL 实际执行成功，加 0.5 分；--参考execute_sql的node节点中执行，
+   查询结果非空且不全为 NULL，加 0.1 分。
+   安全和成本约束（例如超时、结果行数超限、执行非只读语句）先作为硬性限制，不计奖励分；触发时可判失败或扣分。
+   空结果不直接扣分，因为它有时是合理结果。
+步骤约束：
+1、相关路径设置以及其他参数参数，可以通过env文件(/Users/sunqiyu/AiLLM/document/all_project/all_project/12_pj/shopkeeper-2sql/data-agent/grpo/.env)进行控制
+2、注意非必要不要修改grpo以外的文件，可以做预埋钩子取数或者查询等不影响项目业务的操作
+3、奖励的设计在reward.py，请求模型，每个消息重复跑多次获取结果在llm-request.py。
+4、EXPLAIN 校验通过和SQL 实际执行成功可以把graph节点中validate_sql的node节点和execute_sql的node中的代码复制过来，有现成的
+5、保证代码高内聚 低耦合 复用性强
+
+
+优化修改下data.py 文件，原来要输出两个文件，修改下，只输出类似这样的格式的数据，原来的太复杂了
+@longtext:%7B%0A%09%22id%22%3A%20%22...-4722，
+注意我增加了难度，是这样的，你看有没有优化的
+### 🟢 简单（低难度）
+
+- group_by：分组基础，单维度汇总，各品类销量、各会员客户数这类
+- filter_value：单条件过滤，“XX 品类卖多少、XX 品牌销售额”，只加 where，关联简单
+- count_distinct：COUNT (DISTINCT)，统计去重数量，下过单客户数、有订单省份数
+
+### 🟡 中等难度
+
+- topn：分组 + 排序 + limit，销量 Top3、销售额前 5、消费最低 3 个客户
+- relative_time：时间维度筛选，要关联 dim_date、处理年月、上月 / 去年，容易关联字段写错
+- metric：指标计算，要严格按指标公式（GMV、AOV），容易搞错 AOV 口径
+
+### 🔴 高难度
+
+- join_multi：**多表 JOIN（≥3 张表）**，同时带维度筛选、分组，比如【2025 年 1 月华东手机数码销售额、各省各品类订单销售额、大区 + 品牌】，很容易关联键写错
+- ratio：占比计算，需要子查询 / 窗口函数，要拿当前分组总和 ÷ 全局总和，很容易分母处理错误（各品类销售额占比）
+
+目标
+现在就主力开始写train文件实现ghpo，你这样，我们主要还是用pytrio来实现/PyTRIO 训练与推理，
+参考：
+1、可以参考这个/Users/sunqiyu/AiLLM/document/all_project/all_project/11_rl/tc_gitee/bj-0615/代码/day04/text2sql_grpo/train.py
+2、reward奖励在这个文件reward.py
+3、训练相关参数写入env文件，可以通过其进行控制
+步骤约束：
+1、职责规划：消费 ``llm-request.py`` 产出的 最新时间戳的``rollouts.jsonl``（每题 N 条采样 + 逐条奖励
+分解），按"同 prompt 组内相对奖励"做优势估计，对策略模型做 GRPO 更新。
+2、输入：``grpo/outputs/rollouts_*.jsonl``。
+输出：策略模型权重 / 训练日志。
+3、训练过程可视化用/SwanLab 实验记录与分析，相关训练参数，都要记录上
+4、保证代码高内聚，低耦合
+5、相关函数步骤用step1_xxx,step2_xxx,这样来表示
+6、相关注释补充清楚
