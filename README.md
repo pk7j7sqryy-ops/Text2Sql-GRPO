@@ -4,7 +4,7 @@
 
 - 完整代码：[pytrio_jev](https://github.com/pk7j7sqryy-ops/Text2Sql-GRPO.git) 
 - 训练数据：种子数据+人工
-- SwanLab：[查看本次实验公开的训练记录](https://swanlab.cn/@js9527/grpo-qwen35-4b-text2sql/v0/runs/jggdvyum0oeje44a6k4rn/chart?utm_source=website_qr&utm_medium=qr_scan)
+- SwanLab：[查看本次实验公开的训练记录](https://swanlab.cn/@js9527/grpo-qwen35-4b-text2sql/v1/2qwe8d/runs/jggdvyum0oeje44a6k4rn/chart?utm_source=website_qr&utm_medium=qr_scan)
 - PyTRIO：[官网](https://pytrio.com) / [官方文档](https://docs.pytrio.com/docs)
 
 直接看结果
