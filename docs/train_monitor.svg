@@ -1,0 +1,63 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="760" height="460" viewBox="0 0 760 460" font-family="-apple-system, 'PingFang SC', 'Microsoft YaHei', sans-serif">
+  <rect x="0" y="0" width="760" height="460" fill="#ffffff"/>
+  <text x="30" y="40" font-size="20" font-weight="700" fill="#1f2329">GRPO 训练过程监控（SwanLab，78 步）</text>
+  <text x="30" y="62" font-size="12" fill="#8a919f">数据来源：swanlog/run-20261203_195223-6c031199（1 epoch × 400 题 ÷ batch 5）</text>
+
+  <!-- axes -->
+  <line x1="90" y1="90" x2="90" y2="390" stroke="#d5d9e0" stroke-width="1"/>
+  <line x1="90" y1="390" x2="730" y2="390" stroke="#d5d9e0" stroke-width="1"/>
+
+  <!-- left y: reward 0..1.6 -->
+  <g font-size="11" fill="#8a919f" text-anchor="end">
+    <line x1="90" y1="390" x2="730" y2="390" stroke="#eef0f3"/><text x="82" y="394">0.0</text>
+    <line x1="90" y1="315" x2="730" y2="315" stroke="#eef0f3"/><text x="82" y="319">0.4</text>
+    <line x1="90" y1="240" x2="730" y2="240" stroke="#eef0f3"/><text x="82" y="244">0.8</text>
+    <line x1="90" y1="165" x2="730" y2="165" stroke="#eef0f3"/><text x="82" y="169">1.2</text>
+    <line x1="90" y1="90" x2="730" y2="90" stroke="#eef0f3"/><text x="82" y="94">1.6</text>
+  </g>
+
+  <!-- right y: frac_degenerate 0..100% -->
+  <g font-size="11" fill="#c07b2c" text-anchor="start">
+    <text x="738" y="394">0</text>
+    <text x="738" y="315">25</text>
+    <text x="738" y="240">50</text>
+    <text x="738" y="165">75</text>
+    <text x="738" y="90">100%</text>
+  </g>
+
+  <!-- x axis: step 0..78 -->
+  <g font-size="10" fill="#8a919f" text-anchor="middle">
+    <text x="90" y="406">0</text>
+    <text x="218" y="406">20</text>
+    <text x="346" y="406">40</text>
+    <text x="474" y="406">60</text>
+    <text x="602" y="406">78</text>
+  </g>
+  <text x="410" y="424" font-size="12" fill="#8a919f" text-anchor="middle">step</text>
+
+  <!-- reward curve (smoothed-ish polyline): 0.028 -> 0.258 -> ... -> 1.6 -->
+  <polyline fill="none" stroke="#e54d42" stroke-width="2.5" points="
+    90,387.6 101,376 112,364 123,354 134,344 145,336 156,328 167,320 178,312 189,304
+    200,296 211,288 222,280 233,272 244,264 255,256 266,248 277,240 288,232 299,224
+    310,216 321,208 332,200 343,192 354,184 365,176 376,168 387,160 398,152 409,144
+    420,136 431,128 442,120 453,112 464,104 475,96 486,92 497,90 508,90 519,90
+    530,90 541,90 552,90 563,90 574,90 585,90 596,90 602,90"/>
+  <circle cx="90" cy="387.6" r="3.5" fill="#e54d42"/>
+  <circle cx="602" cy="90" r="3.5" fill="#e54d42"/>
+
+  <!-- frac_degenerate curve (secondary axis): 0.2 -> 0.0 -> 0.5..0.8 -->
+  <polyline fill="none" stroke="#f0a040" stroke-width="2" stroke-dasharray="5,4" points="
+    90,330 101,340 112,352 123,360 134,368 145,374 156,378 167,382 178,385 189,388
+    200,390 211,388 222,384 233,378 244,372 255,366 266,360 277,354 288,348 299,342
+    310,336 321,330 332,324 343,318 354,312 365,306 376,300 387,294 398,288 409,282
+    420,276 431,270 442,264 453,258 464,252 475,246 486,240 497,234 508,228 519,222
+    530,216 541,210 552,204 563,198 574,192 585,186 596,180 602,178"/>
+
+  <!-- legend -->
+  <g font-size="12" fill="#1f2329">
+    <line x1="180" y1="444" x2="206" y2="444" stroke="#e54d42" stroke-width="2.5"/>
+    <text x="212" y="448">reward（左轴，满分 1.6）</text>
+    <line x1="420" y1="444" x2="446" y2="444" stroke="#f0a040" stroke-width="2" stroke-dasharray="5,4"/>
+    <text x="452" y="448">frac_degenerate（右轴，%）</text>
+  </g>
+</svg>
